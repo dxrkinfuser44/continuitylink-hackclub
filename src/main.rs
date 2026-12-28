@@ -8,6 +8,7 @@ use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 type Link = Arc<Mutex<Option<TcpStream>>>;
 
@@ -105,9 +106,15 @@ fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<bool> {
             return Ok(false);
         }
     };
+    let start = Instant::now();
     let copied = std::io::copy(&mut reader.take(size), &mut file)?;
+    let seconds = start.elapsed().as_secs_f64();
     if copied == size && hash_file(&path)? == expected {
-        println!("Saved and verified {path} ({size} bytes)");
+        let speed = human_size((size as f64 / seconds) as u64);
+        println!(
+            "Saved and verified {path} ({} in {seconds:.1}s, {speed}/s",
+            human_size(size)
+        );
         Ok(true)
     } else {
         std::fs::remove_file(&path)?;
@@ -213,4 +220,33 @@ fn send_path(link: &Link, path: &Path, name: &str) -> io::Result<()> {
         send_path(link, &entry.path(), &child)?;
     }
     Ok(())
+}
+
+fn human_size(bytes: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < units.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", units[unit])
+    }
+}
+
+//tests written by claude sonnet
+//
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_sizes() {
+        assert_eq!(human_size(500), "500 B");
+        assert_eq!(human_size(1536), "1.5 KiB");
+        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MiB");
+    }
 }
