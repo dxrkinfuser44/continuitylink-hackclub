@@ -1,58 +1,61 @@
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write, stdin};
-use std::net::{TcpListener, TcpStream};
+use std::io::stdin;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+type Link = Arc<Mutex<Option<TcpStream>>>;
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let address = env::args().nth(1);
+    let link: Link = Arc::default();
+    let shared = Arc::clone(&link);
 
-    if args.len() == 1 {
-        receiver();
-    } else {
-        sender(&args[1]);
-    }
+    thread::spawn(move || match address {
+        Some(address) => connect(&address, shared),
+        None => listen(shared),
+    });
+    read_input(link);
 }
 
-// fn receiver() {
-//     let listening = TcpListener::bind("0.0.0.0:3000").unwrap();
-//     println!("Waiting for connection.");
-//     let (comms, _) = listening.accept().unwrap();
-//     let mut reader = BufReader::new(comms);
-
-//     loop {
-//         let mut header = String::new();
-//         if reader.read_line(&mut header).unwrap() == 0 {
-//             break;
-//         }
-//         let header = header.trim_end_matches('\n');
-//         if let Some(text) = header.strip_prefix("MSG ") {
-//             println!("Got message: {text}")
-//         } else if let Some(info) = header.strip_prefix("FILE ") {
-//             receive_file(&mut reader, info).unwrap();
-//             println!("Got file: {info}")
-//         }
-//     }
-
-//     // for line in BufReader::new(comms).lines() {
-//     //     println!("Got message: {}", line.unwrap());
-//     // }
-// }
-
-fn receiver() {
-    let listening = TcpListener::bind("0.0.0.0:3000").unwrap();
-    println!("Waiting for connections.");
-
-    for comms in listening.incoming() {
-        if let Err(e) = comms.and_then(handle) {
-            println!("Connection error: {e}");
+fn listen(link: Link) {
+    let listener = TcpListener::bind("0.0.0.0:3000").expect("could not listen.");
+    println!("Waiting for connection.");
+    for comms in listener.incoming() {
+        if let Err(e) = comms.and_then(|comms| run(comms, &link)) {
+            println!("Connection error: {e}")
         }
-        println!("Disconnected. Waiting again.");
     }
 }
 
-fn handle(comms: TcpStream) -> io::Result<()> {
+fn connect(address: &str, link: Link) {
+    loop {
+        if let Ok(comms) = TcpStream::connect((address, 3000)) {
+            if let Err(e) = run(comms, &link) {
+                println!("Connection error. {e}");
+            }
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn run(comms: TcpStream, link: &Link) -> io::Result<()> {
+    let closer = comms.try_clone()?;
+    *link.lock().unwrap() = Some(comms.try_clone()?);
+    println!("Connected");
+    let result = handle(comms, link);
+    let _ = closer.shutdown(Shutdown::Both);
+    *link.lock().unwrap() = None;
+    println!("Disconnected");
+    result
+}
+
+fn handle(comms: TcpStream, link: &Link) -> io::Result<()> {
     let mut reader = BufReader::new(comms);
     let mut header = String::new();
 
@@ -63,7 +66,14 @@ fn handle(comms: TcpStream) -> io::Result<()> {
         } else if let Some(info) = line.strip_prefix("FILE ") {
             let verified = receive_file(&mut reader, info)?;
             let reply = if verified { "OK" } else { "BAD" };
-            writeln!(reader.get_mut(), "{reply}")?;
+            let name = info.splitn(3, ' ').nth(2).unwrap_or("file");
+            if let Some(comms) = link.lock().unwrap().as_mut() {
+                writeln!(comms, "{reply} {name}")?;
+            }
+        } else if let Some(name) = line.strip_prefix("OK ") {
+            println!("{name} arrived and was verified.");
+        } else if let Some(name) = line.strip_prefix("BAD ") {
+            println!("The other side could not save {name}.");
         }
         header.clear();
     }
@@ -81,7 +91,14 @@ fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<bool> {
         .file_name()
         .ok_or_else(|| io::Error::other("bad file name"))?;
     let path = format!("received_{}", name.to_string_lossy());
-    let mut file = File::create_new(&path)?;
+    let mut file = match File::create_new(&path) {
+        Ok(file) => file,
+        Err(e) => {
+            io::copy(&mut reader.take(size), &mut io::sink())?;
+            println!("Could not create {path}: {e}");
+            return Ok(false);
+        }
+    };
     let copied = std::io::copy(&mut reader.take(size), &mut file)?;
     if copied == size && hash_file(&path)? == expected {
         println!("Saved and verified {path} ({size} bytes)");
@@ -111,24 +128,51 @@ fn hash_file(path: &str) -> io::Result<String> {
         .collect())
 }
 
-fn sender(address: &str) {
-    let mut comms = TcpStream::connect((address, 3000)).unwrap();
-    println!("Connection established. Type msg or /send <path>.");
+// fn sender(address: &str) {
+//     let mut comms = TcpStream::connect((address, 3000)).unwrap();
+//     println!("Connection established. Type msg or /send <path>.");
 
+//     for line in stdin().lines() {
+//         // writeln!(comms, "{}", line.unwrap()).unwrap();
+//         let line = line.unwrap();
+//         if let Some(path) = line.strip_prefix("/send") {
+//             if let Err(e) = send_file(&mut comms, path.trim()) {
+//                 println!("Could not send {e}")
+//             }
+//         } else {
+//             writeln!(comms, "MSG {line}").unwrap();
+//         }
+//     }
+// }
+
+fn read_input(link: Link) {
     for line in stdin().lines() {
-        // writeln!(comms, "{}", line.unwrap()).unwrap();
         let line = line.unwrap();
-        if let Some(path) = line.strip_prefix("/send") {
-            if let Err(e) = send_file(&mut comms, path.trim()) {
-                println!("Could not send {e}")
-            }
+        let result = if let Some(path) = line.strip_prefix("/send ") {
+            let path = path.trim();
+            let path = match path.strip_prefix("~/") {
+                Some(rest) => format!("{}/{rest}", env::var("HOME").unwrap_or_default()),
+                None => path.to_string(),
+            };
+            send_file(&link, &path)
         } else {
-            writeln!(comms, "MSG {line}").unwrap();
+            send_message(&link, &line)
+        };
+        if let Err(e) = result {
+            println!("Could not send: {e}");
         }
     }
 }
 
-fn send_file(comms: &mut TcpStream, path: &str) -> io::Result<()> {
+fn send_message(link: &Link, text: &str) -> io::Result<()> {
+    let mut guard = link.lock().unwrap();
+    let comms = guard
+        .as_mut()
+        .ok_or_else(|| io::Error::other("not connected"))?;
+    writeln!(comms, "MSG {text}")
+}
+
+fn send_file(link: &Link, path: &str) -> io::Result<()> {
     let file = File::open(path)?;
     let info = file.metadata()?;
     if !info.is_file() {
@@ -137,13 +181,12 @@ fn send_file(comms: &mut TcpStream, path: &str) -> io::Result<()> {
     let size = info.len();
     let hash = hash_file(path)?;
     let name = Path::new(path).file_name().unwrap().to_string_lossy();
+    let mut guard = link.lock().unwrap();
+    let comms = guard
+        .as_mut()
+        .ok_or_else(|| io::Error::other("not connected"))?;
     writeln!(comms, "FILE {size} {hash} {name}")?;
     std::io::copy(&mut file.take(size), comms)?;
-    let mut reply = String::new();
-    BufReader::new(comms).read_line(&mut reply)?;
-    if reply.trim_end() != "OK" {
-        return Err(io::Error::other("receiver did not verify the file"));
-    }
-    println!("Sent and verified {name} ({size} bytes)");
+    println!("Sent {name}, waiting for confirmation");
     Ok(())
 }
