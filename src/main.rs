@@ -161,6 +161,14 @@ fn hash_file(path: impl AsRef<Path>) -> io::Result<String> {
 fn read_input(link: Link) {
     for line in stdin().lines() {
         let line = line.unwrap();
+        if line == "/quit" {
+            break;
+        } else if line == "/help" {
+            println!(
+                "Type messages in normally to send in plaintext, or use /send <path> to send files or folders over the link. Run /quit to quit the app, and /help to bring this message up at any time."
+            );
+            continue;
+        }
         let result = if let Some(path) = line.strip_prefix("/send ") {
             let path = path.trim();
             let path = match path.strip_prefix("~/") {

@@ -9,3 +9,5 @@
   - adding resilience so it doesnt quit on connection fail with a new handle func.
 - added basic file transfer
 - added 2 way connections (before this, you had to restart the entire program to send messages the other way)
+- added folder transfer to cli tool, and a help message, and a quit command
+- security feats need to be set up so that only authed connections can exchange files, not just anyone.
