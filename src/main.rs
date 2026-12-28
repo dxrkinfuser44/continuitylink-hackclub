@@ -30,6 +30,7 @@ fn receiver() {
             println!("Got message: {text}")
         } else if let Some(info) = header.strip_prefix("FILE ") {
             receive_file(&mut reader, info).unwrap();
+            println!("Got file: {info}")
         }
     }
 
@@ -79,8 +80,8 @@ fn send_file(comms: &mut TcpStream, path: &str) -> io::Result<()> {
     }
     let size = info.len();
     let name = Path::new(path).file_name().unwrap().to_string_lossy();
-    writeln!(comms, "File {size} {name}")?;
-    std::io::copy(&mut file.take(size), comms);
+    writeln!(comms, "FILE {size} {name}")?;
+    std::io::copy(&mut file.take(size), comms)?;
     println!("Sent {name} ({size} bytes)");
     Ok(())
 }
