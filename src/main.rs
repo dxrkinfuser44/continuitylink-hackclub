@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::stdin;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -87,10 +87,16 @@ fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<bool> {
         return Err(io::Error::other("bad file header"));
     };
     let size: u64 = size.parse().map_err(io::Error::other)?;
-    let name = Path::new(name)
-        .file_name()
-        .ok_or_else(|| io::Error::other("bad file name"))?;
-    let path = format!("received_{}", name.to_string_lossy());
+    let safe = Path::new(name)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if name.is_empty() || !safe {
+        return Err(io::Error::other("bad file name"));
+    }
+    let path = format!("received_{name}");
+    if let Some(parent) = Path::new(&path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let mut file = match File::create_new(&path) {
         Ok(file) => file,
         Err(e) => {
@@ -110,7 +116,7 @@ fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<bool> {
     }
 }
 
-fn hash_file(path: &str) -> io::Result<String> {
+fn hash_file(path: impl AsRef<Path>) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
@@ -154,7 +160,11 @@ fn read_input(link: Link) {
                 Some(rest) => format!("{}/{rest}", env::var("HOME").unwrap_or_default()),
                 None => path.to_string(),
             };
-            send_file(&link, &path)
+            let path = Path::new(&path);
+            match path.file_name() {
+                Some(name) => send_path(&link, path, &name.to_string_lossy()),
+                None => Err(io::Error::other("give a file or folder name")),
+            }
         } else {
             send_message(&link, &line)
         };
@@ -172,7 +182,7 @@ fn send_message(link: &Link, text: &str) -> io::Result<()> {
     writeln!(comms, "MSG {text}")
 }
 
-fn send_file(link: &Link, path: &str) -> io::Result<()> {
+fn send_file(link: &Link, path: &Path, name: &str) -> io::Result<()> {
     let file = File::open(path)?;
     let info = file.metadata()?;
     if !info.is_file() {
@@ -180,7 +190,6 @@ fn send_file(link: &Link, path: &str) -> io::Result<()> {
     }
     let size = info.len();
     let hash = hash_file(path)?;
-    let name = Path::new(path).file_name().unwrap().to_string_lossy();
     let mut guard = link.lock().unwrap();
     let comms = guard
         .as_mut()
@@ -188,5 +197,20 @@ fn send_file(link: &Link, path: &str) -> io::Result<()> {
     writeln!(comms, "FILE {size} {hash} {name}")?;
     std::io::copy(&mut file.take(size), comms)?;
     println!("Sent {name}, waiting for confirmation");
+    Ok(())
+}
+
+fn send_path(link: &Link, path: &Path, name: &str) -> io::Result<()> {
+    if !path.is_dir() {
+        return send_file(link, path, name);
+    };
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
+        let child = format!("{name}/{}", entry.file_name().to_string_lossy());
+        send_path(link, &entry.path(), &child)?;
+    }
     Ok(())
 }
