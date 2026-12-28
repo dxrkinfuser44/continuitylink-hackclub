@@ -1,6 +1,8 @@
 use std::env;
-use std::io::{BufRead, BufReader, Write, stdin};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write, stdin};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -16,16 +18,69 @@ fn receiver() {
     let listening = TcpListener::bind("0.0.0.0:3000").unwrap();
     println!("Waiting for connection.");
     let (comms, _) = listening.accept().unwrap();
-    for line in BufReader::new(comms).lines() {
-        println!("Got message: {}", line.unwrap());
+    let mut reader = BufReader::new(comms);
+
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).unwrap() == 0 {
+            break;
+        }
+        let header = header.trim_end_matches('\n');
+        if let Some(text) = header.strip_prefix("MSG ") {
+            println!("Got message: {text}")
+        } else if let Some(info) = header.strip_prefix("FILE ") {
+            receive_file(&mut reader, info).unwrap();
+        }
     }
+
+    // for line in BufReader::new(comms).lines() {
+    //     println!("Got message: {}", line.unwrap());
+    // }
+}
+
+fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<()> {
+    let (size, name) = info.split_once(' ').expect("bad file header");
+    let size: u64 = size.parse().expect("bad file size");
+    let name = Path::new(name).file_name().expect("bad file name");
+    let path = format!("received_{}", name.to_string_lossy());
+    let mut file = File::create_new(&path)?;
+    let copied = std::io::copy(&mut reader.take(size), &mut file)?;
+
+    if copied == size {
+        println!("Saved {path} ({size} bytes)");
+    } else {
+        println!("Incomplete: {path} has {copied} of {size} bytes.");
+    }
+    Ok(())
 }
 
 fn sender(address: &str) {
     let mut comms = TcpStream::connect((address, 3000)).unwrap();
-    println!("Connection established. Type msg and press enter.");
+    println!("Connection established. Type msg or /send <path>.");
 
     for line in stdin().lines() {
-        writeln!(comms, "{}", line.unwrap()).unwrap();
+        // writeln!(comms, "{}", line.unwrap()).unwrap();
+        let line = line.unwrap();
+        if let Some(path) = line.strip_prefix("/send") {
+            if let Err(e) = send_file(&mut comms, path.trim()) {
+                println!("Could not send {e}")
+            }
+        } else {
+            writeln!(comms, "MSG {line}").unwrap();
+        }
     }
+}
+
+fn send_file(comms: &mut TcpStream, path: &str) -> io::Result<()> {
+    let file = File::open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let size = info.len();
+    let name = Path::new(path).file_name().unwrap().to_string_lossy();
+    writeln!(comms, "File {size} {name}")?;
+    std::io::copy(&mut file.take(size), comms);
+    println!("Sent {name} ({size} bytes)");
+    Ok(())
 }
