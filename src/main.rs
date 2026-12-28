@@ -14,29 +14,57 @@ fn main() {
     }
 }
 
+// fn receiver() {
+//     let listening = TcpListener::bind("0.0.0.0:3000").unwrap();
+//     println!("Waiting for connection.");
+//     let (comms, _) = listening.accept().unwrap();
+//     let mut reader = BufReader::new(comms);
+
+//     loop {
+//         let mut header = String::new();
+//         if reader.read_line(&mut header).unwrap() == 0 {
+//             break;
+//         }
+//         let header = header.trim_end_matches('\n');
+//         if let Some(text) = header.strip_prefix("MSG ") {
+//             println!("Got message: {text}")
+//         } else if let Some(info) = header.strip_prefix("FILE ") {
+//             receive_file(&mut reader, info).unwrap();
+//             println!("Got file: {info}")
+//         }
+//     }
+
+//     // for line in BufReader::new(comms).lines() {
+//     //     println!("Got message: {}", line.unwrap());
+//     // }
+// }
+
 fn receiver() {
     let listening = TcpListener::bind("0.0.0.0:3000").unwrap();
-    println!("Waiting for connection.");
-    let (comms, _) = listening.accept().unwrap();
-    let mut reader = BufReader::new(comms);
+    println!("Waiting for connections.");
 
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header).unwrap() == 0 {
-            break;
+    for comms in listening.incoming() {
+        if let Err(e) = comms.and_then(handle) {
+            println!("Connection error: {e}");
         }
-        let header = header.trim_end_matches('\n');
-        if let Some(text) = header.strip_prefix("MSG ") {
-            println!("Got message: {text}")
-        } else if let Some(info) = header.strip_prefix("FILE ") {
-            receive_file(&mut reader, info).unwrap();
-            println!("Got file: {info}")
-        }
+        println!("Disconnected. Waiting again.");
     }
+}
 
-    // for line in BufReader::new(comms).lines() {
-    //     println!("Got message: {}", line.unwrap());
-    // }
+fn handle(comms: TcpStream) -> io::Result<()> {
+    let mut reader = BufReader::new(comms);
+    let mut header = String::new();
+
+    while reader.read_line(&mut header)? != 0 {
+        let line = header.trim_end_matches('\n');
+        if let Some(text) = line.strip_prefix("MSG ") {
+            println!("Got message: {text}");
+        } else if let Some(info) = line.strip_prefix("FILE ") {
+            receive_file(&mut reader, info)?;
+        }
+        header.clear();
+    }
+    Ok(())
 }
 
 fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<()> {

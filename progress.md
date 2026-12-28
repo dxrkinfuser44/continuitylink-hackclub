@@ -6,3 +6,4 @@
 - need to decide what machines i will link first
 - will start with file transfer between terminals
   - this was then finished approx 20 mins later with the help of google
+  - adding resilience so it doesnt quit on connection fail with a new handle func.
