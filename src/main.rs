@@ -1,8 +1,18 @@
+<<<<<<< HEAD
 use std::env;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write, stdin};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+=======
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write, stdin};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::{env, path};
+
+use tokio::io;
+>>>>>>> 1478c3490c71fbbf25125b74a972af45d2c20bf5
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -44,9 +54,15 @@ fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<()> {
     let name = Path::new(name).file_name().expect("bad file name");
     let path = format!("received_{}", name.to_string_lossy());
     let mut file = File::create_new(&path)?;
+<<<<<<< HEAD
     let copied = std::io::copy(&mut reader.take(size), &mut file)?;
 
     if copied == size {
+=======
+    let copied = io::copy(&mut reader.take(size), &mut file)?;
+
+    if copiedd == size {
+>>>>>>> 1478c3490c71fbbf25125b74a972af45d2c20bf5
         println!("Saved {path} ({size} bytes)");
     } else {
         println!("Incomplete: {path} has {copied} of {size} bytes.");
@@ -80,7 +96,11 @@ fn send_file(comms: &mut TcpStream, path: &str) -> io::Result<()> {
     let size = info.len();
     let name = Path::new(path).file_name().unwrap().to_string_lossy();
     writeln!(comms, "File {size} {name}")?;
+<<<<<<< HEAD
     std::io::copy(&mut file.take(size), comms);
+=======
+    io::copy(&mut file.take(size), comms);
+>>>>>>> 1478c3490c71fbbf25125b74a972af45d2c20bf5
     println!("Sent {name} ({size} bytes)");
     Ok(())
 }
