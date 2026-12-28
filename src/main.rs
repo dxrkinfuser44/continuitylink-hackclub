@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write, stdin};
@@ -60,27 +61,54 @@ fn handle(comms: TcpStream) -> io::Result<()> {
         if let Some(text) = line.strip_prefix("MSG ") {
             println!("Got message: {text}");
         } else if let Some(info) = line.strip_prefix("FILE ") {
-            receive_file(&mut reader, info)?;
+            let verified = receive_file(&mut reader, info)?;
+            let reply = if verified { "OK" } else { "BAD" };
+            writeln!(reader.get_mut(), "{reply}")?;
         }
         header.clear();
     }
     Ok(())
 }
 
-fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<()> {
-    let (size, name) = info.split_once(' ').expect("bad file header");
-    let size: u64 = size.parse().expect("bad file size");
-    let name = Path::new(name).file_name().expect("bad file name");
+fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<bool> {
+    let mut parts = info.splitn(3, ' ');
+    let (Some(size), Some(expected), Some(name)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(io::Error::other("bad file header"));
+    };
+    let size: u64 = size.parse().map_err(io::Error::other)?;
+    let name = Path::new(name)
+        .file_name()
+        .ok_or_else(|| io::Error::other("bad file name"))?;
     let path = format!("received_{}", name.to_string_lossy());
     let mut file = File::create_new(&path)?;
     let copied = std::io::copy(&mut reader.take(size), &mut file)?;
-
-    if copied == size {
-        println!("Saved {path} ({size} bytes)");
+    if copied == size && hash_file(&path)? == expected {
+        println!("Saved and verified {path} ({size} bytes)");
+        Ok(true)
     } else {
-        println!("Incomplete: {path} has {copied} of {size} bytes.");
+        std::fs::remove_file(&path)?;
+        println!("Verification failed, deleted {path}");
+        Ok(false)
     }
-    Ok(())
+}
+
+fn hash_file(path: &str) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn sender(address: &str) {
@@ -107,9 +135,15 @@ fn send_file(comms: &mut TcpStream, path: &str) -> io::Result<()> {
         return Err(io::Error::other("not a regular file"));
     }
     let size = info.len();
+    let hash = hash_file(path)?;
     let name = Path::new(path).file_name().unwrap().to_string_lossy();
-    writeln!(comms, "FILE {size} {name}")?;
+    writeln!(comms, "FILE {size} {hash} {name}")?;
     std::io::copy(&mut file.take(size), comms)?;
-    println!("Sent {name} ({size} bytes)");
+    let mut reply = String::new();
+    BufReader::new(comms).read_line(&mut reply)?;
+    if reply.trim_end() != "OK" {
+        return Err(io::Error::other("receiver did not verify the file"));
+    }
+    println!("Sent and verified {name} ({size} bytes)");
     Ok(())
 }
