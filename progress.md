@@ -11,3 +11,6 @@
 - added 2 way connections (before this, you had to restart the entire program to send messages the other way)
 - added folder transfer to cli tool, and a help message, and a quit command, as well as descriptions of the commands.
 - security feats need to be set up so that only authed connections can exchange files, not just anyone.
+
+# day 2:
+- added connection approval to accept or deny machine connections
