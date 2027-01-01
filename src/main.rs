@@ -5,6 +5,7 @@ use std::io::stdin;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -12,8 +13,33 @@ use std::time::Instant;
 
 type Link = Arc<Mutex<Option<TcpStream>>>;
 
+static HOST_APPROVE: AtomicBool = AtomicBool::new(false);
+static GUEST_APPROVE: AtomicBool = AtomicBool::new(false);
+static IS_HOST: AtomicBool = AtomicBool::new(false);
+
+fn approved() -> bool {
+    HOST_APPROVE.load(Ordering::SeqCst) && GUEST_APPROVE.load(Ordering::SeqCst)
+}
+
+fn host_approval() -> &'static AtomicBool {
+    if IS_HOST.load(Ordering::SeqCst) {
+        &HOST_APPROVE
+    } else {
+        &GUEST_APPROVE
+    }
+}
+
+fn guest_approval() -> &'static AtomicBool {
+    if IS_HOST.load(Ordering::SeqCst) {
+        &GUEST_APPROVE
+    } else {
+        &HOST_APPROVE
+    }
+}
+
 fn main() {
     let address = env::args().nth(1);
+    IS_HOST.store(address.is_none(), Ordering::SeqCst);
     let link: Link = Arc::default();
     let shared = Arc::clone(&link);
 
@@ -40,6 +66,11 @@ fn connect(address: &str, link: Link) {
             if let Err(e) = run(comms, &link) {
                 println!("Connection error. {e}");
             }
+
+            if !approved() {
+                println!("Connection error: not approved");
+                std::process::exit(0);
+            }
         }
         thread::sleep(Duration::from_secs(2));
     }
@@ -47,8 +78,11 @@ fn connect(address: &str, link: Link) {
 
 fn run(comms: TcpStream, link: &Link) -> io::Result<()> {
     let closer = comms.try_clone()?;
+    let peer = comms.peer_addr()?.ip();
+    HOST_APPROVE.store(false, Ordering::SeqCst);
+    GUEST_APPROVE.store(false, Ordering::SeqCst);
     *link.lock().unwrap() = Some(comms.try_clone()?);
-    println!("Connected");
+    println!("Connect to {peer}? (y/n)");
     let result = handle(comms, link);
     let _ = closer.shutdown(Shutdown::Both);
     *link.lock().unwrap() = None;
@@ -62,7 +96,14 @@ fn handle(comms: TcpStream, link: &Link) -> io::Result<()> {
 
     while reader.read_line(&mut header)? != 0 {
         let line = header.trim_end_matches('\n');
-        if let Some(text) = line.strip_prefix("MSG ") {
+        if line == "YES" {
+            guest_approval().store(true, Ordering::SeqCst);
+            if approved() {
+                println!("Connection approved");
+            }
+        } else if !approved() {
+            return Err(io::Error::other("data sent before approval"));
+        } else if let Some(text) = line.strip_prefix("MSG ") {
             println!("Got message: {text}");
         } else if let Some(info) = line.strip_prefix("FILE ") {
             let verified = receive_file(&mut reader, info)?;
@@ -112,7 +153,7 @@ fn receive_file(reader: &mut impl BufRead, info: &str) -> io::Result<bool> {
     if copied == size && hash_file(&path)? == expected {
         let speed = human_size((size as f64 / seconds) as u64);
         println!(
-            "Saved and verified {path} ({} in {seconds:.1}s, {speed}/s",
+            "Saved and verified {path} ({} in {seconds:.1}s, {speed}/s)",
             human_size(size)
         );
         Ok(true)
@@ -169,6 +210,10 @@ fn read_input(link: Link) {
             );
             continue;
         }
+        if !host_approval().load(Ordering::SeqCst) {
+            answer(&link, &line);
+            continue;
+        }
         let result = if let Some(path) = line.strip_prefix("/send ") {
             let path = path.trim();
             let path = match path.strip_prefix("~/") {
@@ -189,11 +234,39 @@ fn read_input(link: Link) {
     }
 }
 
+fn answer(link: &Link, line: &str) {
+    let mut guard = link.lock().unwrap();
+    let Some(comms) = guard.as_mut() else {
+        println!("not yet connected");
+        return;
+    };
+    match line.trim() {
+        "y" => {
+            host_approval().store(true, Ordering::SeqCst);
+            if writeln!(comms, "YES").is_err() {
+                println!("Disconnected");
+            } else if approved() {
+                println!("Connection approved");
+            } else {
+                println!("Waiting for approval");
+            }
+        }
+        "n" => {
+            println!("Declined");
+            let _ = comms.shutdown(Shutdown::Both);
+        }
+        _ => println!("please type y or n"),
+    }
+}
+
 fn send_message(link: &Link, text: &str) -> io::Result<()> {
     let mut guard = link.lock().unwrap();
     let comms = guard
         .as_mut()
         .ok_or_else(|| io::Error::other("not connected"))?;
+    if !approved() {
+        return Err(io::Error::other("not yet approved"));
+    }
     writeln!(comms, "MSG {text}")
 }
 
@@ -209,6 +282,9 @@ fn send_file(link: &Link, path: &Path, name: &str) -> io::Result<()> {
     let comms = guard
         .as_mut()
         .ok_or_else(|| io::Error::other("not connected"))?;
+    if !approved() {
+        return Err(io::Error::other("not yet approved"));
+    }
     writeln!(comms, "FILE {size} {hash} {name}")?;
     std::io::copy(&mut file.take(size), comms)?;
     println!("Sent {name}, waiting for confirmation");

@@ -18,5 +18,5 @@ for now:
 you can use the release packaged as well, just needing to run ``chmod +x continuitylink``, then ``./continuitylink``
 
 ### use:
-on one terminal, run ``continuitylink``. then on the second terminal/machine, using the first machine's ip (or 127.0.0.1 locally), run ``continuitylink -- <first machine's ip>``.
+on one terminal, run ``continuitylink``. then on the second terminal/machine, using the first machine's ip (or 127.0.0.1 locally), run ``continuitylink <first machine's ip>``. If you instead just use ``cargo run -- <ip>``, it should work just the same, letting you still connect.
 run /help for how to use it.
